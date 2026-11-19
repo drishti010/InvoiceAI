@@ -1,10 +1,13 @@
+
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from pydantic import BaseModel
+
 import joblib
 import pymupdf
 import pytesseract
 import io
 import os
+import time
 
 from PIL import Image
 from extractor import extract_invoice_data
@@ -13,11 +16,9 @@ from extractor import extract_invoice_data
 app = FastAPI(title="AI Invoice ML Service")
 
 
-# --------------------------------------------------
-# 1. Configure Tesseract OCR on Windows
-# --------------------------------------------------
-
-# Configure Tesseract OCR for Windows and Linux
+# ==================================================
+# 1. CONFIGURE TESSERACT OCR
+# ==================================================
 
 if os.name == "nt":
     pytesseract.pytesseract.tesseract_cmd = (
@@ -27,9 +28,9 @@ else:
     pytesseract.pytesseract.tesseract_cmd = "/usr/bin/tesseract"
 
 
-# --------------------------------------------------
-# 2. Load the trained ML pipeline
-# --------------------------------------------------
+# ==================================================
+# 2. LOAD TRAINED ML PIPELINE
+# ==================================================
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -41,18 +42,20 @@ MODEL_PATH = os.path.join(
 
 pipeline = joblib.load(MODEL_PATH)
 
+print("[STARTUP] ML model loaded successfully.", flush=True)
 
-# --------------------------------------------------
-# 3. Request model for category prediction
-# --------------------------------------------------
+
+# ==================================================
+# 3. REQUEST MODEL
+# ==================================================
 
 class PredictionRequest(BaseModel):
     description: str
 
 
-# --------------------------------------------------
-# 4. Home endpoint
-# --------------------------------------------------
+# ==================================================
+# 4. HOME ENDPOINT
+# ==================================================
 
 @app.get("/")
 def home():
@@ -61,9 +64,9 @@ def home():
     }
 
 
-# --------------------------------------------------
-# 5. Predict expense category
-# --------------------------------------------------
+# ==================================================
+# 5. PREDICT EXPENSE CATEGORY
+# ==================================================
 
 @app.post("/predict")
 def predict_category(request: PredictionRequest):
@@ -76,7 +79,16 @@ def predict_category(request: PredictionRequest):
             detail="Description cannot be empty"
         )
 
+    prediction_start = time.perf_counter()
+
     prediction = pipeline.predict([description])
+
+    prediction_time = time.perf_counter() - prediction_start
+
+    print(
+        f"[TIMING] Prediction time: {prediction_time:.2f} seconds",
+        flush=True
+    )
 
     return {
         "description": description,
@@ -84,46 +96,130 @@ def predict_category(request: PredictionRequest):
     }
 
 
-# --------------------------------------------------
-# 6. Extract text from PDF or image
-# --------------------------------------------------
+# ==================================================
+# 6. EXTRACT TEXT FROM PDF OR IMAGE
+# ==================================================
 
 def read_invoice_text(file_bytes, filename):
 
     extension = os.path.splitext(filename)[1].lower()
 
+    total_ocr_start = time.perf_counter()
+
     try:
+
+        # ------------------------------------------
+        # PDF PROCESSING
+        # ------------------------------------------
+
         if extension == ".pdf":
 
             text_parts = []
+
+            pdf_open_start = time.perf_counter()
 
             with pymupdf.open(
                 stream=file_bytes,
                 filetype="pdf"
             ) as pdf:
 
-                for page in pdf:
+                pdf_open_time = time.perf_counter() - pdf_open_start
+
+                print(
+                    f"[TIMING] PDF opening time: {pdf_open_time:.2f}s",
+                    flush=True
+                )
+
+                total_pages = len(pdf)
+
+                print(
+                    f"[INFO] Total PDF pages: {total_pages}",
+                    flush=True
+                )
+
+                for page_number, page in enumerate(pdf, start=1):
+
+                    page_start = time.perf_counter()
+
+                    # Render PDF page into an image.
+                    render_start = time.perf_counter()
 
                     pix = page.get_pixmap(
                         matrix=pymupdf.Matrix(2, 2)
                     )
 
+                    image_bytes = pix.tobytes("png")
+
                     image = Image.open(
-                        io.BytesIO(pix.tobytes("png"))
+                        io.BytesIO(image_bytes)
                     )
 
+                    render_time = time.perf_counter() - render_start
+
+                    # Run Tesseract OCR.
+                    ocr_start = time.perf_counter()
+
                     text = pytesseract.image_to_string(image)
+
+                    ocr_time = time.perf_counter() - ocr_start
+
                     text_parts.append(text)
 
-            return "\n".join(text_parts)
+                    page_total_time = time.perf_counter() - page_start
+
+                    print(
+                        f"[TIMING] Page {page_number}/{total_pages} | "
+                        f"Rendering: {render_time:.2f}s | "
+                        f"OCR: {ocr_time:.2f}s | "
+                        f"Total: {page_total_time:.2f}s",
+                        flush=True
+                    )
+
+            extracted_text = "\n".join(text_parts)
+
+            total_ocr_time = time.perf_counter() - total_ocr_start
+
+            print(
+                f"[TIMING] Total PDF OCR time: {total_ocr_time:.2f}s",
+                flush=True
+            )
+
+            return extracted_text
+
+        # ------------------------------------------
+        # IMAGE PROCESSING
+        # ------------------------------------------
 
         elif extension in [".jpg", ".jpeg", ".png"]:
 
-            image = Image.open(io.BytesIO(file_bytes))
+            image_open_start = time.perf_counter()
 
-            return pytesseract.image_to_string(image)
+            image = Image.open(
+                io.BytesIO(file_bytes)
+            )
+
+            image_open_time = time.perf_counter() - image_open_start
+
+            print(
+                f"[TIMING] Image opening time: {image_open_time:.2f}s",
+                flush=True
+            )
+
+            ocr_start = time.perf_counter()
+
+            extracted_text = pytesseract.image_to_string(image)
+
+            ocr_time = time.perf_counter() - ocr_start
+
+            print(
+                f"[TIMING] Image OCR time: {ocr_time:.2f}s",
+                flush=True
+            )
+
+            return extracted_text
 
         else:
+
             raise HTTPException(
                 status_code=400,
                 detail="Only PDF, JPG and PNG files are supported"
@@ -133,25 +229,51 @@ def read_invoice_text(file_bytes, filename):
         raise
 
     except Exception as error:
-        print("OCR error:", str(error))
+
+        print(
+            "[ERROR] OCR error:",
+            str(error),
+            flush=True
+        )
 
         raise HTTPException(
             status_code=500,
             detail="Could not read the uploaded invoice"
         )
 
+    finally:
 
-# --------------------------------------------------
-# 7. Process uploaded invoice
-# --------------------------------------------------
+        total_time = time.perf_counter() - total_ocr_start
+
+        print(
+            f"[TIMING] read_invoice_text completed in {total_time:.2f}s",
+            flush=True
+        )
+
+
+# ==================================================
+# 7. PROCESS UPLOADED INVOICE
+# ==================================================
 
 @app.post("/process-invoice")
 async def process_invoice(
     invoice: UploadFile = File(...)
 ):
 
+    process_start = time.perf_counter()
+
+    print("\n========================================", flush=True)
+    print("[INFO] NEW INVOICE PROCESSING REQUEST", flush=True)
+    print("========================================", flush=True)
+
     try:
+
+        # ------------------------------------------
+        # VALIDATE FILE
+        # ------------------------------------------
+
         if not invoice.filename:
+
             raise HTTPException(
                 status_code=400,
                 detail="Invoice filename is missing"
@@ -159,66 +281,176 @@ async def process_invoice(
 
         filename = invoice.filename
 
+        print(
+            f"[INFO] File name: {filename}",
+            flush=True
+        )
+
+        # ------------------------------------------
+        # READ UPLOADED FILE
+        # ------------------------------------------
+
+        file_read_start = time.perf_counter()
+
         file_bytes = await invoice.read()
 
+        file_read_time = time.perf_counter() - file_read_start
+
+        print(
+            f"[TIMING] File reading time: {file_read_time:.2f}s",
+            flush=True
+        )
+
+        print(
+            f"[INFO] File size: {len(file_bytes) / 1024:.2f} KB",
+            flush=True
+        )
+
         if not file_bytes:
+
             raise HTTPException(
                 status_code=400,
                 detail="The uploaded file is empty"
             )
 
-        # Extract text using OCR
+        # ------------------------------------------
+        # EXTRACT TEXT USING OCR
+        # ------------------------------------------
+
+        print("\n[STEP 1] Starting OCR...", flush=True)
+
+        ocr_start = time.perf_counter()
+
         text = read_invoice_text(file_bytes, filename)
 
-        print("\n--- OCR TEXT START ---")
-        print(text)
-        print("--- OCR TEXT END ---\n")
+        ocr_total_time = time.perf_counter() - ocr_start
+
+        print(
+            f"[TIMING] Complete OCR operation: {ocr_total_time:.2f}s",
+            flush=True
+        )
+
+        print("\n--- OCR TEXT START ---", flush=True)
+        print(text, flush=True)
+        print("--- OCR TEXT END ---\n", flush=True)
 
         if not text.strip():
+
             raise HTTPException(
                 status_code=422,
                 detail="No readable text found in the invoice"
             )
 
-        # Extract invoice fields
+        # ------------------------------------------
+        # EXTRACT INVOICE FIELDS
+        # ------------------------------------------
+
+        print("[STEP 2] Extracting invoice fields...", flush=True)
+
+        extraction_start = time.perf_counter()
+
         extracted = extract_invoice_data(text)
 
-        # Build description for ML classification
+        extraction_time = time.perf_counter() - extraction_start
+
+        print(
+            f"[TIMING] Field extraction time: {extraction_time:.2f}s",
+            flush=True
+        )
+
+        # ------------------------------------------
+        # BUILD DESCRIPTION FOR CLASSIFICATION
+        # ------------------------------------------
+
         items = extracted.get("items") or []
+
         description = " ".join(items).strip()
 
         if not description:
             description = text
 
-        # Predict category using the trained pipeline
+        # ------------------------------------------
+        # ML CATEGORY PREDICTION
+        # ------------------------------------------
+
+        print("[STEP 3] Predicting expense category...", flush=True)
+
+        prediction_start = time.perf_counter()
+
         prediction = pipeline.predict([description])
+
+        prediction_time = time.perf_counter() - prediction_start
 
         category = str(prediction[0])
 
-        print("Classification description:", description)
-        print("Predicted category:", category)
+        print(
+            f"[TIMING] ML prediction time: {prediction_time:.2f}s",
+            flush=True
+        )
 
-        # Return extracted information
+        print(
+            f"[INFO] Predicted category: {category}",
+            flush=True
+        )
+
+        # ------------------------------------------
+        # TOTAL PROCESSING TIME
+        # ------------------------------------------
+
+        total_processing_time = time.perf_counter() - process_start
+
+        print("\n========================================", flush=True)
+        print("[PROCESSING SUMMARY]", flush=True)
+        print(f"File reading: {file_read_time:.2f}s", flush=True)
+        print(f"OCR: {ocr_total_time:.2f}s", flush=True)
+        print(f"Field extraction: {extraction_time:.2f}s", flush=True)
+        print(f"ML prediction: {prediction_time:.2f}s", flush=True)
+        print(
+            f"TOTAL PROCESSING TIME: {total_processing_time:.2f}s",
+            flush=True
+        )
+        print("========================================\n", flush=True)
+
+        # ------------------------------------------
+        # RETURN EXTRACTED INFORMATION
+        # ------------------------------------------
+
         return {
+
             "message": "Invoice processed successfully",
+
             "fileName": filename,
+
             "ocrText": text,
+
             "vendor": extracted.get("vendor"),
+
             "invoiceNumber": extracted.get("invoiceNumber"),
+
             "date": extracted.get("date"),
+
             "total": extracted.get("total"),
+
             "items": items,
+
             "category": category,
+
             "validationErrors": extracted.get(
                 "validationErrors", []
             )
+
         }
 
     except HTTPException:
         raise
 
     except Exception as error:
-        print("Invoice processing error:", str(error))
+
+        print(
+            "[ERROR] Invoice processing error:",
+            str(error),
+            flush=True
+        )
 
         raise HTTPException(
             status_code=500,
@@ -226,4 +458,17 @@ async def process_invoice(
         )
 
     finally:
+
         await invoice.close()
+
+        total_request_time = time.perf_counter() - process_start
+
+        print(
+            f"[TIMING] Total request duration: {total_request_time:.2f}s",
+            flush=True
+        )
+
+        print(
+            "[INFO] Invoice processing request completed.",
+            flush=True
+        )
