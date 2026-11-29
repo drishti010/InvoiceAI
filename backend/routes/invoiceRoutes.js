@@ -13,6 +13,7 @@ const FormData = require("form-data");
 const fs = require("fs");
 const path = require("path");
 
+
 // ==================================================
 // 1. AUTHENTICATED USER
 // ==================================================
@@ -25,6 +26,7 @@ function getAuthenticatedUserId(req) {
         req.user?.sub
     );
 }
+
 
 // ==================================================
 // 2. EXPENSE CATEGORIES
@@ -51,6 +53,7 @@ function normalizeCategory(category) {
 
     return known || trimmed;
 }
+
 
 // ==================================================
 // 3. VALIDATE EXTRACTED INVOICE
@@ -86,6 +89,7 @@ function getValidationErrors(data) {
     return errors;
 }
 
+
 // ==================================================
 // 4. ML SERVICE CONFIGURATION
 // ==================================================
@@ -115,15 +119,125 @@ function getMLServiceEndpoint() {
         throw new Error("ML_SERVICE_URL must use HTTPS.");
     }
 
-    // Remove trailing slash and construct the endpoint.
     return new URL(
         "/process-invoice",
         parsedUrl.origin
     ).toString();
 }
 
+
 // ==================================================
-// 5. STEP 1: UPLOAD AND EXTRACT INVOICE
+// 5. ML SERVICE REQUEST WITH LIMITED RETRIES
+// ==================================================
+
+const sleep = milliseconds =>
+    new Promise(resolve => setTimeout(resolve, milliseconds));
+
+
+async function sendInvoiceToML(
+    mlEndpoint,
+    filePath,
+    originalName,
+    mimeType
+) {
+    const maxAttempts = 3;
+
+    const retryDelays = [3000, 7000];
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+
+        // Create fresh multipart data and file stream
+        // for every attempt.
+
+        const formData = new FormData();
+
+        const fileStream = fs.createReadStream(filePath);
+
+        formData.append(
+            "invoice",
+            fileStream,
+            {
+                filename: originalName,
+                contentType: mimeType
+            }
+        );
+
+        try {
+
+            console.log(
+                `[ML REQUEST] Attempt ${attempt}/${maxAttempts}`
+            );
+
+            const response = await axios.post(
+                mlEndpoint,
+                formData,
+                {
+                    headers: {
+                        ...formData.getHeaders()
+                    },
+
+                    maxBodyLength: Infinity,
+                    maxContentLength: Infinity,
+
+                    timeout: 180000,
+
+                    validateStatus: status =>
+                        status >= 200 && status < 300
+                }
+            );
+
+            console.log(
+                `[ML REQUEST] Successful on attempt ${attempt}`
+            );
+
+            return response;
+
+        } catch (error) {
+
+            const status = error.response?.status;
+
+            const shouldRetry = [429, 503].includes(status);
+
+            if (!shouldRetry || attempt === maxAttempts) {
+
+                console.error(
+                    `[ML REQUEST] Failed on attempt ${attempt}.`,
+                    `HTTP status: ${status || "No response"}`
+                );
+
+                throw error;
+            }
+
+            const retryAfter = Number(
+                error.response?.headers?.["retry-after"]
+            );
+
+            const waitTime =
+                Number.isFinite(retryAfter) && retryAfter > 0
+                    ? Math.min(retryAfter * 1000, 30000)
+                    : retryDelays[attempt - 1];
+
+            console.warn(
+                `[ML REQUEST] Temporary HTTP ${status}. ` +
+                `Retrying in ${waitTime / 1000} seconds...`
+            );
+
+            await sleep(waitTime);
+        } finally {
+
+            // Close the file stream if it has not already closed.
+            if (!fileStream.destroyed) {
+                fileStream.destroy();
+            }
+        }
+    }
+
+    throw new Error("ML service request failed after retries.");
+}
+
+
+// ==================================================
+// 6. STEP 1: UPLOAD AND EXTRACT INVOICE
 // ==================================================
 
 router.post(
@@ -139,6 +253,7 @@ router.post(
         try {
 
             // Check uploaded file.
+
             if (!req.file) {
                 return res.status(400).json({
                     message: "Please select an invoice file."
@@ -162,6 +277,7 @@ router.post(
             }
 
             // Check supported file types.
+
             const allowedMimeTypes = [
                 "application/pdf",
                 "image/jpeg",
@@ -175,6 +291,7 @@ router.post(
             }
 
             // Check file size (5 MB).
+
             if (req.file.size > 5 * 1024 * 1024) {
                 return res.status(400).json({
                     message: "File size must be 5 MB or smaller."
@@ -182,6 +299,7 @@ router.post(
             }
 
             // Get FastAPI endpoint.
+
             const mlEndpoint = getMLServiceEndpoint();
 
             console.log("\n========== INVOICE UPLOAD ==========");
@@ -192,35 +310,13 @@ router.post(
             console.log("User ID:", userId);
             console.log("====================================\n");
 
-            // Create multipart form data.
-            const formData = new FormData();
+            // Send invoice to ML service with controlled retries.
 
-            formData.append(
-                "invoice",
-                fs.createReadStream(absoluteFilePath),
-                {
-                    filename: req.file.originalname,
-                    contentType: req.file.mimetype
-                }
-            );
-
-            // Send invoice to FastAPI.
-            const mlResponse = await axios.post(
+            const mlResponse = await sendInvoiceToML(
                 mlEndpoint,
-                formData,
-                {
-                    headers: {
-                        ...formData.getHeaders()
-                    },
-
-                    maxBodyLength: Infinity,
-                    maxContentLength: Infinity,
-
-                    timeout: 180000,
-
-                    validateStatus: status =>
-                        status >= 200 && status < 300
-                }
+                absoluteFilePath,
+                req.file.originalname,
+                req.file.mimetype
             );
 
             console.log("ML Service Status:", mlResponse.status);
@@ -228,6 +324,7 @@ router.post(
             const extracted = mlResponse.data || {};
 
             // Validate ML response.
+
             if (
                 typeof extracted !== "object" ||
                 Array.isArray(extracted)
@@ -238,6 +335,7 @@ router.post(
             }
 
             // Prepare extracted invoice data.
+
             const extractedInvoice = {
 
                 vendor: extracted.vendor || "Unknown",
@@ -271,6 +369,7 @@ router.post(
             }
 
             // Combine extraction and backend validation errors.
+
             extractedInvoice.validationErrors = [
                 ...new Set([
                     ...(Array.isArray(extracted.validationErrors)
@@ -298,6 +397,7 @@ router.post(
             console.log("====================================\n");
 
             // Create pending invoice record.
+
             pending = await PendingInvoice.create({
 
                 user: userId,
@@ -313,6 +413,7 @@ router.post(
             extractionSuccessful = true;
 
             // Send response to React frontend.
+
             return res.status(200).json({
 
                 message: "Invoice extracted successfully. Review before saving.",
@@ -352,6 +453,7 @@ router.post(
             console.error("===============================================\n");
 
             // Remove pending record if it was created.
+
             if (pending) {
                 await PendingInvoice.deleteOne({
                     _id: pending._id,
@@ -365,6 +467,7 @@ router.post(
             }
 
             // Remove uploaded file after failed extraction.
+
             if (
                 absoluteFilePath &&
                 fs.existsSync(absoluteFilePath)
@@ -383,7 +486,7 @@ router.post(
 
             const statusCode = upstreamStatus === 429
                 ? 503
-                : error.response
+                : upstreamStatus
                     ? 502
                     : error.code === "ECONNABORTED"
                         ? 504
@@ -393,7 +496,7 @@ router.post(
 
             if (upstreamStatus === 429) {
                 message =
-                    "The ML service returned a rate-limit response. Please wait before retrying.";
+                    "The ML service is temporarily rate-limited. Please try again shortly.";
             } else if (upstreamStatus) {
                 message =
                     error.response?.data?.detail ||
@@ -418,20 +521,22 @@ router.post(
         } finally {
 
             // Do not delete a file required for confirmation.
+            // Failed extraction file cleanup is handled in catch.
+
             if (
                 !extractionSuccessful &&
                 absoluteFilePath &&
                 fs.existsSync(absoluteFilePath)
             ) {
-                // File cleanup is handled in the catch block.
+                // No additional cleanup required here.
             }
-
         }
     }
 );
 
+
 // ==================================================
-// 6. STEP 2: CONFIRM AND SAVE INVOICE
+// 7. STEP 2: CONFIRM AND SAVE INVOICE
 // ==================================================
 
 router.post(
@@ -466,6 +571,7 @@ router.post(
             }
 
             // Find pending invoice belonging to this user.
+
             const pending = await PendingInvoice.findOne({
                 _id: pendingUploadId,
                 user: userId
@@ -478,6 +584,7 @@ router.post(
             }
 
             // Verify uploaded file.
+
             const uploadsDirectory = path.resolve(
                 __dirname,
                 "../uploads"
@@ -495,6 +602,7 @@ router.post(
             }
 
             // Clean invoice fields.
+
             const cleanedVendor =
                 typeof vendor === "string" ? vendor.trim() : "";
 
@@ -509,6 +617,7 @@ router.post(
             const numericTotal = Number(total);
 
             // Validate invoice details.
+
             if (
                 !cleanedVendor ||
                 !cleanedDate ||
@@ -566,6 +675,7 @@ router.post(
             let savedInvoice;
 
             // Update existing invoice if invoice number matches.
+
             if (cleanedNumber) {
 
                 savedInvoice = await Invoice.findOneAndUpdate(
@@ -625,6 +735,7 @@ router.post(
             }
 
             // Delete pending record after successful save.
+
             await PendingInvoice.deleteOne({
                 _id: pending._id,
                 user: userId
@@ -657,8 +768,9 @@ router.post(
     }
 );
 
+
 // ==================================================
-// 7. STEP 3: GET ALL USER INVOICES
+// 8. STEP 3: GET ALL USER INVOICES
 // ==================================================
 
 router.get("/", authMiddleware, async (req, res) => {
@@ -693,8 +805,9 @@ router.get("/", authMiddleware, async (req, res) => {
     }
 });
 
+
 // ==================================================
-// 8. STEP 4: EDIT INVOICE
+// 9. STEP 4: EDIT INVOICE
 // ==================================================
 
 router.put("/:id", authMiddleware, async (req, res) => {
@@ -830,8 +943,9 @@ router.put("/:id", authMiddleware, async (req, res) => {
     }
 });
 
+
 // ==================================================
-// 9. STEP 5: DELETE INVOICE
+// 10. STEP 5: DELETE INVOICE
 // ==================================================
 
 router.delete("/:id", authMiddleware, async (req, res) => {
@@ -884,8 +998,9 @@ router.delete("/:id", authMiddleware, async (req, res) => {
     }
 });
 
+
 // ==================================================
-// 10. EXPORT ROUTER
+// 11. EXPORT ROUTER
 // ==================================================
 
 module.exports = router;

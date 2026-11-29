@@ -29,7 +29,28 @@ else:
 
 
 # ==================================================
-# 2. LOAD TRAINED ML PIPELINE
+# 2. OCR OPTIMIZATION CONFIGURATION
+# ==================================================
+
+OCR_CONFIG = "--oem 1 --psm 6"
+
+
+def run_ocr(image):
+    """
+    Optimize image for OCR using grayscale
+    and Tesseract page segmentation mode 6.
+    """
+
+    image = image.convert("L")
+
+    return pytesseract.image_to_string(
+        image,
+        config=OCR_CONFIG
+    )
+
+
+# ==================================================
+# 3. LOAD TRAINED ML PIPELINE
 # ==================================================
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -46,7 +67,7 @@ print("[STARTUP] ML model loaded successfully.", flush=True)
 
 
 # ==================================================
-# 3. REQUEST MODEL
+# 4. REQUEST MODEL
 # ==================================================
 
 class PredictionRequest(BaseModel):
@@ -54,7 +75,7 @@ class PredictionRequest(BaseModel):
 
 
 # ==================================================
-# 4. HOME ENDPOINT
+# 5. HOME ENDPOINT
 # ==================================================
 
 @app.get("/")
@@ -65,7 +86,7 @@ def home():
 
 
 # ==================================================
-# 5. PREDICT EXPENSE CATEGORY
+# 6. PREDICT EXPENSE CATEGORY
 # ==================================================
 
 @app.post("/predict")
@@ -97,7 +118,7 @@ def predict_category(request: PredictionRequest):
 
 
 # ==================================================
-# 6. EXTRACT TEXT FROM PDF OR IMAGE
+# 7. EXTRACT TEXT FROM PDF OR IMAGE
 # ==================================================
 
 def read_invoice_text(file_bytes, filename):
@@ -156,10 +177,10 @@ def read_invoice_text(file_bytes, filename):
 
                     render_time = time.perf_counter() - render_start
 
-                    # Run Tesseract OCR.
+                    # Run optimized Tesseract OCR.
                     ocr_start = time.perf_counter()
 
-                    text = pytesseract.image_to_string(image)
+                    text = run_ocr(image)
 
                     ocr_time = time.perf_counter() - ocr_start
 
@@ -207,7 +228,7 @@ def read_invoice_text(file_bytes, filename):
 
             ocr_start = time.perf_counter()
 
-            extracted_text = pytesseract.image_to_string(image)
+            extracted_text = run_ocr(image)
 
             ocr_time = time.perf_counter() - ocr_start
 
@@ -252,7 +273,7 @@ def read_invoice_text(file_bytes, filename):
 
 
 # ==================================================
-# 7. PROCESS UPLOADED INVOICE
+# 8. PROCESS UPLOADED INVOICE
 # ==================================================
 
 @app.post("/process-invoice")
@@ -405,10 +426,12 @@ async def process_invoice(
         print(f"OCR: {ocr_total_time:.2f}s", flush=True)
         print(f"Field extraction: {extraction_time:.2f}s", flush=True)
         print(f"ML prediction: {prediction_time:.2f}s", flush=True)
+
         print(
             f"TOTAL PROCESSING TIME: {total_processing_time:.2f}s",
             flush=True
         )
+
         print("========================================\n", flush=True)
 
         # ------------------------------------------

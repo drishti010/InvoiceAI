@@ -7,9 +7,13 @@ const User = require("../models/User");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
+const nodemailer = require("nodemailer");
 const PasswordResetToken = require("../models/PasswordResetToken");
 
+// ==================================================
 // REGISTER USER
+// ==================================================
+
 const registerUser = async (req, res) => {
     try {
         const { name, email, password } = req.body;
@@ -62,6 +66,7 @@ const registerUser = async (req, res) => {
                 mobile: user.mobile
             }
         });
+
     } catch (error) {
         console.error("Registration error:", error.message);
 
@@ -77,7 +82,10 @@ const registerUser = async (req, res) => {
     }
 };
 
+// ==================================================
 // LOGIN USER
+// ==================================================
+
 const loginUser = async (req, res) => {
     try {
         const { email, password } = req.body;
@@ -134,6 +142,7 @@ const loginUser = async (req, res) => {
                 mobile: user.mobile
             }
         });
+
     } catch (error) {
         console.error("Login error:", error.message);
 
@@ -143,7 +152,10 @@ const loginUser = async (req, res) => {
     }
 };
 
+// ==================================================
 // GET CURRENT USER PROFILE
+// ==================================================
+
 const getProfile = async (req, res) => {
     try {
         const user = await User.findById(req.user.userId).select(
@@ -157,6 +169,7 @@ const getProfile = async (req, res) => {
         }
 
         return res.status(200).json({ user });
+
     } catch (error) {
         console.error("Get profile error:", error.message);
 
@@ -166,7 +179,10 @@ const getProfile = async (req, res) => {
     }
 };
 
+// ==================================================
 // UPDATE PROFILE
+// ==================================================
+
 const updateProfile = async (req, res) => {
     try {
         const { name, email, mobile } = req.body;
@@ -251,6 +267,7 @@ const updateProfile = async (req, res) => {
             message: "Profile updated successfully",
             user
         });
+
     } catch (error) {
         console.error("Update profile error:", error.message);
 
@@ -266,7 +283,10 @@ const updateProfile = async (req, res) => {
     }
 };
 
+// ==================================================
 // CHANGE PASSWORD
+// ==================================================
+
 const changePassword = async (req, res) => {
     try {
         const { currentPassword, newPassword } = req.body;
@@ -321,12 +341,14 @@ const changePassword = async (req, res) => {
         user.password = await bcrypt.hash(newPassword, 10);
         await user.save();
 
-        // Invalidate outstanding reset links after a password change.
-        await PasswordResetToken.deleteMany({ user: user._id });
+        await PasswordResetToken.deleteMany({
+            user: user._id
+        });
 
         return res.status(200).json({
             message: "Password changed successfully. Please log in again."
         });
+
     } catch (error) {
         console.error("Change password error:", error.message);
 
@@ -336,7 +358,10 @@ const changePassword = async (req, res) => {
     }
 };
 
+// ==================================================
 // DELETE ACCOUNT
+// ==================================================
+
 const deleteAccount = async (req, res) => {
     let session;
     let filePaths = [];
@@ -391,7 +416,10 @@ const deleteAccount = async (req, res) => {
                 ...pendingInvoices.map(invoice => invoice.filePath)
             ];
 
-            await Invoice.deleteMany({ user: userId }, { session });
+            await Invoice.deleteMany(
+                { user: userId },
+                { session }
+            );
 
             await PendingInvoice.deleteMany(
                 { user: userId },
@@ -403,14 +431,19 @@ const deleteAccount = async (req, res) => {
                 { session }
             );
 
-            await User.deleteOne({ _id: userId }, { session });
+            await User.deleteOne(
+                { _id: userId },
+                { session }
+            );
         });
 
         // Delete files only inside backend/uploads.
         const uploadsDir = path.resolve(__dirname, "../uploads");
 
         for (const filePath of filePaths) {
-            if (typeof filePath !== "string" || !filePath) continue;
+            if (typeof filePath !== "string" || !filePath) {
+                continue;
+            }
 
             const absolutePath = path.resolve(filePath);
 
@@ -434,6 +467,7 @@ const deleteAccount = async (req, res) => {
         return res.status(200).json({
             message: "Account and associated data deleted successfully"
         });
+
     } catch (error) {
         if (error.code === "INVALID_PASSWORD") {
             return res.status(401).json({
@@ -452,6 +486,7 @@ const deleteAccount = async (req, res) => {
         return res.status(500).json({
             message: "Failed to delete account"
         });
+
     } finally {
         if (session) {
             await session.endSession();
@@ -459,7 +494,10 @@ const deleteAccount = async (req, res) => {
     }
 };
 
-// FORGOT PASSWORD
+// ==================================================
+// FORGOT PASSWORD - GMAIL + NODEMAILER
+// ==================================================
+
 const forgotPassword = async (req, res) => {
     try {
         const email =
@@ -478,23 +516,29 @@ const forgotPassword = async (req, res) => {
 
         const user = await User.findOne({ email });
 
-        // Avoid revealing whether an account exists.
+        // Do not reveal whether an account exists.
         if (!user) {
             return res.status(200).json({
                 message: successMessage
             });
         }
 
-        if (!process.env.RESEND_API_KEY) {
-            throw new Error("Resend API key is not configured");
+        if (
+            !process.env.EMAIL_USER ||
+            !process.env.EMAIL_APP_PASSWORD
+        ) {
+            throw new Error("Gmail credentials are not configured.");
         }
 
-        // Invalidate older reset links for this user.
-        await PasswordResetToken.deleteMany({ user: user._id });
+        // Delete older reset tokens.
+        await PasswordResetToken.deleteMany({
+            user: user._id
+        });
 
-        // Generate a secure random token; store only its hash.
+        // Generate a secure random token.
         const resetToken = crypto.randomBytes(32).toString("hex");
 
+        // Store only the token hash in MongoDB.
         const tokenHash = crypto
             .createHash("sha256")
             .update(resetToken)
@@ -513,56 +557,67 @@ const forgotPassword = async (req, res) => {
         const resetLink =
             `${frontendUrl}/reset-password?token=${encodeURIComponent(resetToken)}`;
 
-        try {
-            const emailResponse = await fetch(
-                "https://api.resend.com/emails",
-                {
-                    method: "POST",
-                    headers: {
-                        "Authorization": `Bearer ${process.env.RESEND_API_KEY}`,
-                        "Content-Type": "application/json"
-                    },
-                    body: JSON.stringify({
-                        from: "InvoiceAI <onboarding@resend.dev>",
-                        to: [user.email],
-                        subject: "Reset your InvoiceAI password",
-                        text:
-                            "We received a request to reset your InvoiceAI password.\n\n" +
-                            `Open this link within 15 minutes:\n${resetLink}\n\n` +
-                            "If you did not request this, you can ignore this email.",
-                        html: `
-                            <div style="font-family:Arial,sans-serif;line-height:1.6">
-                                <h2>InvoiceAI Password Reset</h2>
-                                <p>We received a request to reset your password.</p>
-                                <p>This link expires in <strong>15 minutes</strong>.</p>
-                                <p>
-                                    <a href="${resetLink}"
-                                       style="background:#4f46e5;color:white;
-                                       padding:12px 18px;text-decoration:none;
-                                       border-radius:8px;display:inline-block">
-                                        Reset Password
-                                    </a>
-                                </p>
-                                <p>If you did not request this, ignore this email.</p>
-                            </div>
-                        `
-                    })
-                }
-            );
-
-            if (!emailResponse.ok) {
-                const errorDetails = await emailResponse.text();
-                throw new Error(`Resend API error: ${errorDetails}`);
+        // Configure Gmail transporter.
+        const transporter = nodemailer.createTransport({
+            service: "gmail",
+            auth: {
+                user: process.env.EMAIL_USER,
+                pass: process.env.EMAIL_APP_PASSWORD
             }
+        });
+
+        try {
+            await transporter.sendMail({
+                from: `"InvoiceAI" <${process.env.EMAIL_USER}>`,
+                to: user.email,
+                subject: "Reset your InvoiceAI password",
+
+                text:
+                    "We received a request to reset your InvoiceAI password.\n\n" +
+                    `Open this link within 15 minutes:\n${resetLink}\n\n` +
+                    "If you did not request this, you can ignore this email.",
+
+                html: `
+                    <div style="font-family:Arial,sans-serif;line-height:1.6">
+                        <h2>InvoiceAI Password Reset</h2>
+
+                        <p>
+                            We received a request to reset your password.
+                        </p>
+
+                        <p>
+                            This link expires in
+                            <strong>15 minutes</strong>.
+                        </p>
+
+                        <p>
+                            <a href="${resetLink}"
+                               style="background:#4f46e5;color:white;
+                               padding:12px 18px;text-decoration:none;
+                               border-radius:8px;display:inline-block">
+                                Reset Password
+                            </a>
+                        </p>
+
+                        <p>
+                            If you did not request this, ignore this email.
+                        </p>
+                    </div>
+                `
+            });
 
         } catch (emailError) {
-            await PasswordResetToken.deleteMany({ user: user._id });
+            await PasswordResetToken.deleteMany({
+                user: user._id
+            });
+
             throw emailError;
         }
 
         return res.status(200).json({
             message: successMessage
         });
+
     } catch (error) {
         console.error("Forgot password error:", error.message);
 
@@ -572,7 +627,10 @@ const forgotPassword = async (req, res) => {
     }
 };
 
+// ==================================================
 // RESET PASSWORD
+// ==================================================
+
 const resetPassword = async (req, res) => {
     try {
         const { token, newPassword } = req.body;
@@ -599,7 +657,7 @@ const resetPassword = async (req, res) => {
             .update(token)
             .digest("hex");
 
-        // Atomically consume an unexpired token once.
+        // Find and consume an unexpired token only once.
         const resetRecord = await PasswordResetToken.findOneAndDelete({
             tokenHash,
             expiresAt: { $gt: new Date() }
@@ -620,14 +678,18 @@ const resetPassword = async (req, res) => {
         }
 
         user.password = await bcrypt.hash(newPassword, 10);
+
         await user.save();
 
         // Invalidate any other outstanding reset links.
-        await PasswordResetToken.deleteMany({ user: user._id });
+        await PasswordResetToken.deleteMany({
+            user: user._id
+        });
 
         return res.status(200).json({
             message: "Password reset successful. Please log in with your new password."
         });
+
     } catch (error) {
         console.error("Reset password error:", error.message);
 
@@ -636,6 +698,10 @@ const resetPassword = async (req, res) => {
         });
     }
 };
+
+// ==================================================
+// EXPORT CONTROLLERS
+// ==================================================
 
 module.exports = {
     registerUser,
