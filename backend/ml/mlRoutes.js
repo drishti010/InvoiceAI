@@ -1,3 +1,4 @@
+
 const express = require("express");
 const router = express.Router();
 
@@ -8,7 +9,11 @@ router.post("/predict", async (req, res) => {
     try {
         const { description } = req.body;
 
-        if (!description || !description.trim()) {
+        if (
+            !description ||
+            typeof description !== "string" ||
+            !description.trim()
+        ) {
             return res.status(400).json({
                 message: "Description is required",
             });
@@ -31,6 +36,7 @@ router.post("/predict", async (req, res) => {
         }
 
         return res.json(data);
+
     } catch (error) {
         console.error("ML service error:", error.message);
 

@@ -1,6 +1,27 @@
 
 services:
-  # Frontend
+  # Combined Node.js + Python Backend
+  - type: web
+    name: invoiceai-combined-backend
+    runtime: docker
+    rootDir: .
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    envVars:
+      - key: MONGO_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: EMAIL_USER
+        sync: false
+      - key: EMAIL_APP_PASSWORD
+        sync: false
+      - key: FRONTEND_URL
+        value: https://invoiceai-frontend-5wr1.onrender.com
+      - key: ML_SERVICE_URL
+        value: http://127.0.0.1:8000
+
+  # Existing Frontend
   - type: web
     name: invoiceai-frontend
     runtime: static
@@ -12,7 +33,7 @@ services:
         source: /*
         destination: /index.html
 
-  # ML Service - Docker runtime for Tesseract OCR
+  # Existing ML Service
   - type: web
     name: invoiceai-ml-service
     runtime: docker

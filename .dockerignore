@@ -1,0 +1,15 @@
+
+**/node_modules
+**/venv
+**/.venv
+**/venv311
+**/__pycache__
+**/*.pyc
+**/.env
+**/.env.*
+!**/.env.example
+.git
+.gitignore
+frontend
+backend/uploads/*
+!backend/uploads/.gitkeep
