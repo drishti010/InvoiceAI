@@ -334,36 +334,6 @@ function Register() {
                         </button>
                     </form>
 
-                    <div className="divider">
-                        <span />
-                        <p>or continue with</p>
-                        <span />
-                    </div>
-
-                    <div className="social-buttons">
-                        <button
-                            type="button"
-                            className="social-button"
-                            onClick={() =>
-                                setError("Google sign-in is not configured yet.")
-                            }
-                        >
-                            <strong className="google-icon">G</strong>
-                            <span>Google</span>
-                        </button>
-
-                        <button
-                            type="button"
-                            className="social-button"
-                            onClick={() =>
-                                setError("GitHub sign-in is not configured yet.")
-                            }
-                        >
-                            <strong className="github-icon">&lt;/&gt;</strong>
-                            <span>GitHub</span>
-                        </button>
-                    </div>
-
                     <div className="login-link">
                         <span>Already have an account?</span>
                         <Link to="/login">Sign in</Link>
