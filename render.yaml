@@ -21,7 +21,7 @@ services:
       - key: ML_SERVICE_URL
         value: http://127.0.0.1:8000
 
-  # Existing Frontend
+  # Frontend
   - type: web
     name: invoiceai-frontend
     runtime: static
@@ -32,11 +32,3 @@ services:
       - type: rewrite
         source: /*
         destination: /index.html
-
-  # Existing ML Service
-  - type: web
-    name: invoiceai-ml-service
-    runtime: docker
-    rootDir: ml-service
-    dockerfilePath: ./Dockerfile
-    dockerContext: .
